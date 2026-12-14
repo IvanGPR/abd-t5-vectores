@@ -62,7 +62,11 @@ def leer_apuntes(carpeta):
     Devuelve un diccionario {tema: texto}, donde el tema es el nombre del
     fichero sin la extensión: {"redis": "## Índice ...", ...}.
     """
-    raise NotImplementedError("TODO fase 1")
+    return {
+        ruta.stem: ruta.read_text(encoding="utf-8")
+        for ruta in sorted(Path(carpeta).glob("*.md"))
+        if ruta.is_file()
+    }
 
 
 def trocear(texto, tamano, solape):
@@ -72,7 +76,19 @@ def trocear(texto, tamano, solape):
     del siguiente. No se pierde ni un carácter del texto, y no sobra ningún
     fragmento al final. Si no se cumple 0 <= solape < tamano, ValueError.
     """
-    raise NotImplementedError("TODO fase 1")
+    _validar_troceado(tamano, solape)
+    fragmentos = []
+    for inicio in range(0, len(texto), tamano - solape):
+        fragmentos.append(texto[inicio:inicio + tamano])
+        if inicio + tamano >= len(texto):
+            break
+    return fragmentos
+
+
+def _validar_troceado(tamano, solape):
+    if not 0 <= solape < tamano:
+        raise ValueError("Se requiere 0 <= solape < tamano")
+
 
 
 # ─── Fase 2 · Guardar en Qdrant ─────────────────────────────────────────────
@@ -83,7 +99,18 @@ def crear_coleccion(cliente, nombre, dim):
     comparados por coseno, con un índice de payload sobre el campo "tema".
     Si ya existía, la borra antes.
     """
-    raise NotImplementedError("TODO fase 2")
+    if cliente.collection_exists(nombre):
+        cliente.delete_collection(nombre)
+    cliente.create_collection(
+        collection_name=nombre,
+        vectors_config=models.VectorParams(size=dim, distance=models.Distance.COSINE),
+    )
+    cliente.create_payload_index(
+        collection_name=nombre,
+        field_name="tema",
+        field_schema=models.PayloadSchemaType.KEYWORD,
+        wait=True,
+    )
 
 
 def indexar(cliente, nombre, modelo, apuntes, tamano, solape, trocea=trocear):
@@ -94,7 +121,25 @@ def indexar(cliente, nombre, modelo, apuntes, tamano, solape, trocea=trocear):
     payload con tres campos: "tema", "posicion" (el número de fragmento dentro
     de su tema, desde 0) y "texto". Indexar dos veces no duplica puntos.
     """
-    raise NotImplementedError("TODO fase 2")
+    _validar_troceado(tamano, solape)
+    crear_coleccion(cliente, nombre, dimension(modelo))
+    total = 0
+    for tema, texto in apuntes.items():
+        fragmentos = trocea(texto, tamano, solape)
+        if not fragmentos:
+            continue
+        vectores = vectorizar_fragmentos(modelo, fragmentos)
+        puntos = [
+            models.PointStruct(
+                id=total + posicion,
+                vector=vector,
+                payload={"tema": tema, "posicion": posicion, "texto": fragmento},
+            )
+            for posicion, (fragmento, vector) in enumerate(zip(fragmentos, vectores, strict=True))
+        ]
+        cliente.upsert(collection_name=nombre, points=puntos, wait=True)
+        total += len(puntos)
+    return total
 
 
 # ─── Fase 3 · Buscar ────────────────────────────────────────────────────────
